@@ -117,10 +117,14 @@ function isSleepTime() {
   }
 }
 
+let reconnectAttempts = 0;
+let isReconnecting = false;
+
 async function startBot() {
+  isReconnecting = false;
   const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
   
-  let version = [2, 3000, 1017531287];
+  let version = [2, 3000, 1056491763];
   try {
     const latest = await fetchLatestBaileysVersion();
     version = latest.version;
@@ -173,12 +177,25 @@ async function startBot() {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
       console.log(`[BOT] Koneksi terputus (status: ${statusCode}). Reconnecting: ${shouldReconnect}`);
-      if (shouldReconnect) {
-        startBot();
-      } else {
+
+      try {
+        sock.ev.removeAllListeners();
+      } catch (e) {}
+
+      if (shouldReconnect && !isReconnecting) {
+        isReconnecting = true;
+        reconnectAttempts++;
+        const baseDelay = statusCode === 405 ? 10000 : 5000;
+        const delayMs = Math.min(baseDelay * Math.pow(2, Math.min(reconnectAttempts - 1, 3)), 60000);
+        console.log(`[BOT] Menghubungkan ulang dalam ${delayMs / 1000} detik (percobaan #${reconnectAttempts})...`);
+        setTimeout(() => {
+          startBot().catch((err) => console.error('[FATAL] Gagal reconnect:', err));
+        }, delayMs);
+      } else if (!shouldReconnect) {
         console.log('[BOT] Sesi telah logout. Silakan hapus folder session/ dan scan ulang.');
       }
     } else if (connection === 'open') {
+      reconnectAttempts = 0;
       console.log('[BOT] ✅ Terhubung sukses ke WhatsApp!');
       const targetGroup = db.getSetting('target_group_id');
       if (targetGroup) {
@@ -196,14 +213,6 @@ async function startBot() {
       }
     }
   });
-
-  // Backup otomatis berkala setiap 6 jam
-  setInterval(() => {
-    try {
-      const { jsonFileName, total } = createDatabaseBackup();
-      console.log(`[BACKUP] Cek backup otomatis: ${jsonFileName} (${total} produk)`);
-    } catch (e) {}
-  }, 6 * 60 * 60 * 1000);
 
   // Handle welcome & farewell messages
   sock.ev.on('group-participants.update', async (update) => {
@@ -860,6 +869,14 @@ async function startBot() {
     }
   });
 }
+
+// Backup otomatis berkala setiap 6 jam (dijalankan sekali di luar startBot agar tidak menumpuk)
+setInterval(() => {
+  try {
+    const { jsonFileName, total } = createDatabaseBackup();
+    console.log(`[BACKUP] Cek backup otomatis: ${jsonFileName} (${total} produk)`);
+  } catch (e) {}
+}, 6 * 60 * 60 * 1000);
 
 startBot().catch((err) => {
   console.error('[FATAL] Gagal memulai bot:', err);
